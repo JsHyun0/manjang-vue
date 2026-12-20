@@ -1,69 +1,85 @@
 <template>
-  <div class="mypage">
-    <header class="page-heading">
-      <h1>마이페이지</h1>
-      <p>내 정보와 토론 전적을 확인하세요.</p>
+  <div class="page mypage">
+    <header class="page-head">
+      <div>
+        <h1 class="page-title">마이페이지</h1>
+        <p class="page-desc">내 정보와 토론 전적을 확인합니다.</p>
+      </div>
     </header>
 
-    <section class="profile-card">
+    <section class="card profile">
       <div class="profile-main">
-        <div class="avatar">{{ userName.slice(0, 1) || '?' }}</div>
+        <div class="avatar" aria-hidden="true">{{ userName.slice(0, 1) || '?' }}</div>
         <div class="profile-info">
-          <h2>
+          <h2 class="profile-name">
             {{ userName }}
-            <span v-if="isAdmin" class="role-badge">관리자</span>
+            <span v-if="isAdmin" class="chip chip-accent">관리자</span>
           </h2>
-          <p>{{ profileLine }}</p>
+          <p class="profile-line num">{{ profileLine }}</p>
         </div>
       </div>
-      <router-link to="/change-password" class="pw-btn">비밀번호 변경</router-link>
+      <router-link to="/change-password" class="btn">비밀번호 변경</router-link>
     </section>
 
-    <section class="stats-row">
-      <div class="stat-card">
-        <span class="stat-label">참여 토론</span>
-        <strong>{{ myDebates.length }}</strong>
-      </div>
-      <div class="stat-card win">
-        <span class="stat-label">승리</span>
-        <strong>{{ winCount }}</strong>
-      </div>
-      <div class="stat-card loss">
-        <span class="stat-label">패배</span>
-        <strong>{{ lossCount }}</strong>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">승률</span>
-        <strong>{{ winRateLabel }}</strong>
-      </div>
+    <section class="card record" aria-label="토론 전적">
+      <dl class="record-figures" :aria-busy="loading">
+        <div class="figure">
+          <dt>승</dt>
+          <dd v-if="loading"><span class="skeleton sk-figure" /></dd>
+          <dd v-else class="num">{{ winCount }}</dd>
+        </div>
+        <div class="figure">
+          <dt>패</dt>
+          <dd v-if="loading"><span class="skeleton sk-figure" /></dd>
+          <dd v-else class="num">{{ lossCount }}</dd>
+        </div>
+        <div class="figure figure-key">
+          <dt>승률</dt>
+          <dd v-if="loading"><span class="skeleton sk-figure" /></dd>
+          <dd v-else class="num">{{ winRateLabel }}</dd>
+        </div>
+      </dl>
+      <p class="record-note">
+        참여 토론 <span class="num">{{ loading ? '–' : myDebates.length }}</span
+        >건 · 승률은 결과가 기록된 토론만 계산합니다.
+      </p>
     </section>
 
-    <section class="debate-section">
-      <div class="section-head">
-        <h2>내 토론 목록</h2>
-        <span>{{ myDebates.length }}건</span>
+    <section class="card debates">
+      <div class="debates-head">
+        <h2 class="section-title">내 토론 목록</h2>
+        <span v-if="!loading" class="debates-count num">{{ myDebates.length }}건</span>
       </div>
 
-      <p v-if="loading" class="state-line">토론 목록을 불러오는 중입니다.</p>
-      <p v-else-if="loadError" class="state-line error">{{ loadError }}</p>
-      <p v-else-if="myDebates.length === 0" class="state-line">
+      <ul v-if="loading" class="debate-list" aria-busy="true">
+        <li v-for="n in 4" :key="n" class="debate-row">
+          <div class="row-main">
+            <span class="skeleton sk-chip" />
+            <span class="skeleton sk-chip" />
+            <span class="skeleton sk-topic" />
+          </div>
+          <span class="skeleton sk-meta" />
+        </li>
+      </ul>
+      <p v-else-if="loadError" class="notice notice-error" role="alert">{{ loadError }}</p>
+      <p v-else-if="myDebates.length === 0" class="empty">
         아직 참여한 토론이 없습니다. 토론에 참여하면 이곳에 기록이 쌓입니다.
       </p>
 
       <ul v-else class="debate-list">
         <li v-for="debate in myDebates" :key="debate.debate_id" class="debate-row">
           <div class="row-main">
-            <span class="result-chip" :class="debate.result">
+            <span class="chip result-chip" :class="resultChipClass(debate.result)">
               {{ resultLabel(debate.result) }}
             </span>
-            <span class="side-chip" :class="debate.side">
+            <span class="chip" :class="debate.side === 'pro' ? 'chip-pro' : 'chip-con'">
               {{ debate.side === 'pro' ? '찬성' : '반대' }}
             </span>
             <span class="topic">{{ debate.topic }}</span>
           </div>
           <div class="row-meta">
-            <span class="type">{{ debate.debate_type }}</span>
-            <time>{{ formatDate(debate.date) }}</time>
+            <span>{{ debate.debate_type }}</span>
+            <time class="num" :datetime="debate.date">{{ formatDate(debate.date) }}</time>
           </div>
         </li>
       </ul>
@@ -98,10 +114,16 @@ const winRateLabel = computed(() => {
   return `${Math.round((winCount.value / decided) * 100)}%`
 })
 
+const resultChipClass = (result: MyDebate['result']): string => {
+  if (result === 'win') return 'chip-positive'
+  if (result === 'loss') return 'chip-negative'
+  return ''
+}
+
 const resultLabel = (result: MyDebate['result']): string => {
   if (result === 'win') return '승'
   if (result === 'loss') return '패'
-  return '미기록'
+  return '대기'
 }
 
 const formatDate = (ymd: string): string => {
@@ -130,288 +152,197 @@ onMounted(async () => {
 
 <style scoped>
 .mypage {
-  min-height: calc(100vh - 80px);
-  padding: 44px 32px 56px;
-  background: #f6f8fc;
-  max-width: 900px;
-  margin: 0 auto;
-  width: 100%;
-  box-sizing: border-box;
+  max-width: 880px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
 }
 
-.page-heading {
-  margin-bottom: 24px;
+.mypage .page-head {
+  margin-bottom: var(--sp-2);
 }
 
-.page-heading h1 {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 800;
-  color: #0f1b2d;
-}
-
-.page-heading p {
-  margin: 6px 0 0;
-  font-size: 14.5px;
-  color: #5b6473;
-}
-
-.profile-card {
-  border-radius: 14px;
-  border: 1px solid rgba(15, 27, 45, 0.07);
-  background: #fff;
-  padding: 20px;
+.profile {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: var(--sp-4);
   flex-wrap: wrap;
 }
 
 .profile-main {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--sp-4);
+  min-width: 0;
 }
 
 .avatar {
-  width: 52px;
-  height: 52px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
-  background: #eef4fe;
-  color: #2d6cdf;
-  font-weight: 800;
-  font-size: 20px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-weight: 700;
+  font-size: var(--fs-lg);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.profile-info h2 {
-  margin: 0;
-  font-size: 18px;
-  color: #0f1b2d;
+.profile-name {
+  font-size: var(--fs-lg);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
 }
 
-.role-badge {
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: #e7f7ee;
-  border: 1px solid #b4e1cd;
-  color: #166347;
-  font-size: 11px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
+.profile-line {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 
-.profile-info p {
-  margin: 4px 0 0;
-  color: #5b6473;
-  font-size: 13.5px;
-}
-
-.pw-btn {
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(45, 108, 223, 0.2);
-  background: #eef4fe;
-  color: #2d6cdf;
-  font-weight: 700;
-  font-size: 13.5px;
-  display: inline-flex;
-  align-items: center;
-  text-decoration: none;
-}
-
-.pw-btn:hover {
-  background: #e0ebfd;
-}
-
-.stats-row {
+/* 전적: 이 페이지에서 가장 먼저 읽혀야 하는 숫자 */
+.record-figures {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 24px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.stat-card {
-  border-radius: 14px;
-  border: 1px solid rgba(15, 27, 45, 0.07);
-  background: #fff;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.figure {
+  padding: 0 var(--sp-6);
+  border-left: 1px solid var(--line);
 }
 
-.stat-label {
-  color: #5b6473;
-  font-size: 12.5px;
-  font-weight: 600;
+.figure:first-child {
+  padding-left: 0;
+  border-left: 0;
 }
 
-.stat-card strong {
-  font-size: 24px;
-  color: #0f1b2d;
+.figure dt {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-2);
 }
 
-.stat-card.win strong {
-  color: #1d7a57;
+.figure dd {
+  margin-top: var(--sp-1);
+  font-size: clamp(32px, 9vw, 48px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--text);
 }
 
-.stat-card.loss strong {
-  color: #be123c;
+.figure-key dd {
+  color: var(--accent);
 }
 
-.debate-section {
-  border-radius: 14px;
-  border: 1px solid rgba(15, 27, 45, 0.07);
-  background: #fff;
-  padding: 20px;
+.sk-figure {
+  display: block;
+  width: 64px;
+  max-width: 100%;
+  height: 1.1em;
 }
 
-.section-head {
+.record-note {
+  margin-top: var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+
+.debates-head {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  margin-bottom: 12px;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
 }
 
-.section-head h2 {
-  margin: 0;
-  color: #0f1b2d;
-  font-size: 17px;
-}
-
-.section-head span {
-  color: #5b6473;
-  font-size: 13px;
-}
-
-.state-line {
-  margin: 8px 0 0;
-  color: #5b6473;
-  font-size: 13.5px;
-}
-
-.state-line.error {
-  color: #b91c1c;
+.debates-count {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
 }
 
 .debate-list {
   list-style: none;
-  margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
 }
 
 .debate-row {
-  padding: 12px 4px;
-  border-bottom: 1px solid rgba(15, 27, 45, 0.06);
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--line);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-2) var(--sp-4);
   flex-wrap: wrap;
 }
 
 .debate-row:last-child {
-  border-bottom: none;
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .row-main {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
+  flex: 1 1 240px;
+}
+
+.row-main .chip {
+  flex-shrink: 0;
 }
 
 .result-chip {
-  width: 44px;
-  height: 24px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
+  min-width: 40px;
   justify-content: center;
-  flex-shrink: 0;
-}
-
-.result-chip.win {
-  background: #e7f7ee;
-  border: 1px solid #b4e1cd;
-  color: #166347;
-}
-
-.result-chip.loss {
-  background: #ffecec;
-  border: 1px solid #f0c9c9;
-  color: #8f3d3d;
-}
-
-.result-chip.pending {
-  background: #f0f3f6;
-  border: 1px solid #d9e0e7;
-  color: #5b6773;
-}
-
-.side-chip {
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.side-chip.pro {
-  color: #1f5b95;
-  background: #e6f0ff;
-  border: 1px solid #bed3ee;
-}
-
-.side-chip.con {
-  color: #8f3d3d;
-  background: #ffecec;
-  border: 1px solid #f0c9c9;
 }
 
 .topic {
-  color: #0f1b2d;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .row-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
-  color: #5b6473;
-  font-size: 12.5px;
+  gap: var(--sp-3);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
   flex-shrink: 0;
 }
 
+.sk-chip {
+  width: 40px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.sk-topic {
+  width: min(260px, 60%);
+  height: 16px;
+}
+
+.sk-meta {
+  width: 120px;
+  height: 16px;
+}
+
 @media (max-width: 768px) {
-  .mypage {
-    padding: 24px 16px 36px;
+  .figure {
+    padding: 0 var(--sp-3);
   }
 
-  .stats-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .topic {
+    white-space: normal;
   }
 }
 </style>

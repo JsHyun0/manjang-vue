@@ -1,62 +1,69 @@
 <template>
-  <div class="reset-page">
-    <section class="reset-card">
-      <header class="reset-head">
-        <p class="kicker">Account Recovery</p>
-        <h1>비밀번호 재설정</h1>
-      </header>
+  <AccountShell title="비밀번호 재설정">
+    <div v-if="checking" class="checking" aria-busy="true">
+      <span class="sr-only">복구 링크를 확인하는 중입니다.</span>
+      <span class="skeleton sk-field" />
+      <span class="skeleton sk-field" />
+      <span class="skeleton sk-button" />
+    </div>
 
-      <div v-if="checking" class="state-line">복구 링크를 확인하는 중입니다...</div>
+    <form v-else-if="canReset" class="account-form" @submit.prevent="submitReset">
+      <div class="field">
+        <label class="field-label" for="reset-new-password">새 비밀번호</label>
+        <input
+          id="reset-new-password"
+          v-model="newPassword"
+          class="input"
+          type="password"
+          minlength="6"
+          autocomplete="new-password"
+          aria-describedby="reset-new-password-hint"
+          required
+        />
+        <span id="reset-new-password-hint" class="field-hint">6자 이상</span>
+      </div>
 
-      <template v-else-if="canReset">
-        <form class="reset-form" @submit.prevent="submitReset">
-          <label>
-            <span>새 비밀번호</span>
-            <input
-              v-model="newPassword"
-              type="password"
-              minlength="6"
-              autocomplete="new-password"
-              placeholder="6자 이상 입력"
-              required
-            />
-          </label>
+      <div class="field">
+        <label class="field-label" for="reset-confirm-password">새 비밀번호 확인</label>
+        <input
+          id="reset-confirm-password"
+          v-model="confirmPassword"
+          class="input"
+          type="password"
+          minlength="6"
+          autocomplete="new-password"
+          required
+        />
+      </div>
 
-          <label>
-            <span>새 비밀번호 확인</span>
-            <input
-              v-model="confirmPassword"
-              type="password"
-              minlength="6"
-              autocomplete="new-password"
-              placeholder="비밀번호를 다시 입력"
-              required
-            />
-          </label>
+      <p v-if="errorMessage" class="notice notice-error" role="alert">{{ errorMessage }}</p>
 
-          <button class="submit-btn" type="submit" :disabled="submitting">
-            {{ submitting ? '변경 중...' : '비밀번호 변경' }}
-          </button>
-        </form>
-      </template>
+      <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="submitting">
+        {{ submitting ? '변경 중' : '비밀번호 변경' }}
+      </button>
+    </form>
 
+    <template v-else>
+      <p v-if="noticeMessage" class="notice notice-success" role="status">{{ noticeMessage }}</p>
       <template v-else>
-        <div class="state-line error">
-          유효한 복구 세션이 없습니다. 비밀번호 찾기에서 재설정 메일을 다시 요청해주세요.
-        </div>
+        <p class="notice notice-error" role="alert">
+          유효한 복구 세션이 없습니다. 복구 링크를 다시 열거나 관리자에게 비밀번호 초기화를
+          요청해주세요.
+        </p>
+        <p v-if="errorMessage" class="notice notice-error" role="alert">{{ errorMessage }}</p>
       </template>
+    </template>
 
-      <p v-if="noticeMessage" class="notice">{{ noticeMessage }}</p>
-      <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
-
-      <router-link class="back-link" to="/login">로그인 페이지로 이동</router-link>
-    </section>
-  </div>
+    <template #footer>
+      <router-link to="/login">로그인 페이지로 이동</router-link>
+    </template>
+  </AccountShell>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AccountShell from '@/components/account/AccountShell.vue'
 import { signOutAuth, updatePasswordWithRecovery } from '@/lib/auth'
 import { supabase } from '@/lib/supabaseClient'
 
@@ -174,130 +181,19 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.reset-page {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 2rem;
-  background:
-    radial-gradient(circle at 12% 0%, rgba(255, 255, 255, 0.24) 0, transparent 38%),
-    linear-gradient(135deg, #0d2e6f, #123f95 58%, #1756b7 100%);
+.checking {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
 }
 
-.reset-card {
-  width: min(460px, 100%);
-  background: #fff;
-  border-radius: 18px;
-  padding: 2.2rem;
-  border: 1px solid #d6e4fb;
-  box-shadow: 0 20px 56px rgba(8, 26, 61, 0.22);
+.sk-field {
+  height: 40px;
+  border-radius: var(--r-md);
 }
 
-.reset-head {
-  margin-bottom: 1.2rem;
-}
-
-.kicker {
-  margin: 0 0 0.35rem;
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: #416db3;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.reset-head h1 {
-  margin: 0;
-  color: #0f2e67;
-  font-size: 1.55rem;
-}
-
-.reset-form {
-  display: grid;
-  gap: 0.95rem;
-}
-
-.reset-form label {
-  display: grid;
-  gap: 0.45rem;
-}
-
-.reset-form label span {
-  color: #17427f;
-  font-weight: 700;
-  font-size: 0.92rem;
-}
-
-.reset-form input {
-  width: 100%;
-  border: 1px solid #c8d9f8;
-  background: #f9fcff;
-  border-radius: 10px;
-  padding: 0.78rem 0.88rem;
-  font-size: 1rem;
-}
-
-.reset-form input:focus {
-  outline: none;
-  border-color: #3272d9;
-  box-shadow: 0 0 0 3px rgba(50, 114, 217, 0.15);
-}
-
-.submit-btn {
-  margin-top: 0.35rem;
-  border: none;
-  border-radius: 10px;
-  padding: 0.82rem 1rem;
-  background: linear-gradient(135deg, #1f5ec8, #11469e);
-  color: #fff;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.submit-btn:disabled {
-  opacity: 0.72;
-  cursor: not-allowed;
-}
-
-.state-line {
-  margin: 0.25rem 0 0.4rem;
-  font-size: 0.95rem;
-  color: #1d4d96;
-}
-
-.notice {
-  margin: 1rem 0 0;
-  color: #0f766e;
-  font-size: 0.92rem;
-}
-
-.error,
-.state-line.error {
-  margin: 1rem 0 0;
-  color: #b91c1c;
-  font-size: 0.92rem;
-}
-
-.back-link {
-  display: inline-block;
-  margin-top: 1.2rem;
-  color: #1f5ec8;
-  text-decoration: none;
-  font-weight: 600;
-}
-
-.back-link:hover {
-  text-decoration: underline;
-}
-
-@media (max-width: 560px) {
-  .reset-page {
-    padding: 1rem;
-  }
-
-  .reset-card {
-    padding: 1.5rem;
-    border-radius: 14px;
-  }
+.sk-button {
+  height: 48px;
+  border-radius: var(--r-md);
 }
 </style>

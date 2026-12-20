@@ -1,4 +1,4 @@
-const API_BASE: string = (import.meta as any).env?.VITE_API_BASE ?? 'http://127.0.0.1:8000'
+import { API_BASE } from './api'
 
 const WARMUP_TTL_MS = 3 * 60 * 1000
 const WARMUP_TIMEOUT_MS = 4500
@@ -40,4 +40,3 @@ export const warmBackend = async (): Promise<void> => {
 
   return warmupPromise
 }
-

@@ -1,18 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import Home from '../views/Home.vue'
-import Login from '../views/Login.vue'
-import ResetPassword from '../views/ResetPassword.vue'
-import ChangePassword from '../views/ChangePassword.vue'
-import MyPage from '../views/MyPage.vue'
-import AdminMembers from '../views/AdminMembers.vue'
-import Timer from '../views/Timer.vue'
-import Reservation from '../views/Reservation.vue'
-import Record from '../views/Record.vue'
-import DebateManage from '../views/DebateManage.vue'
 import { useAuth } from '../lib/auth'
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
   routes: [
     {
       path: '/',
@@ -21,52 +12,52 @@ const router = createRouter({
     {
       path: '/home',
       name: 'Home',
-      component: Home,
+      component: () => import('../views/Home.vue'),
     },
     {
       path: '/login',
       name: 'Login',
-      component: Login,
+      component: () => import('../views/Login.vue'),
     },
     {
       path: '/reset-password',
       name: 'ResetPassword',
-      component: ResetPassword,
+      component: () => import('../views/ResetPassword.vue'),
     },
     {
       path: '/change-password',
       name: 'ChangePassword',
-      component: ChangePassword,
+      component: () => import('../views/ChangePassword.vue'),
     },
     {
       path: '/mypage',
       name: 'MyPage',
-      component: MyPage,
+      component: () => import('../views/MyPage.vue'),
     },
     {
       path: '/admin/members',
       name: 'AdminMembers',
-      component: AdminMembers,
+      component: () => import('../views/AdminMembers.vue'),
     },
     {
       path: '/timer',
       name: 'Timer',
-      component: Timer,
+      component: () => import('../views/Timer.vue'),
     },
     {
       path: '/reservation',
       name: 'Reservation',
-      component: Reservation,
+      component: () => import('../views/Reservation.vue'),
     },
     {
       path: '/record',
       name: 'Record',
-      component: Record,
+      component: () => import('../views/Record.vue'),
     },
     {
       path: '/record/manage',
       name: 'DebateManage',
-      component: DebateManage,
+      component: () => import('../views/DebateManage.vue'),
     },
   ],
 })

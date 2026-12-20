@@ -102,26 +102,72 @@ const toMappedUser = async (user: User | null): Promise<AuthUser | null> => {
   }
 }
 
+const PROFILE_CACHE_PREFIX = 'manjang.profile.'
+
+type CachedProfile = Pick<AuthUser, 'name' | 'studentId' | 'major' | 'role' | 'mustChangePassword'>
+
+const readCachedProfile = (userId: string): CachedProfile | null => {
+  try {
+    const raw = localStorage.getItem(PROFILE_CACHE_PREFIX + userId)
+    return raw ? (JSON.parse(raw) as CachedProfile) : null
+  } catch (_error) {
+    return null
+  }
+}
+
+const writeCachedProfile = (user: AuthUser | null) => {
+  if (!user) return
+  try {
+    const { name, studentId, major, role, mustChangePassword } = user
+    const cached: CachedProfile = { name, studentId, major, role, mustChangePassword }
+    localStorage.setItem(PROFILE_CACHE_PREFIX + user.id, JSON.stringify(cached))
+  } catch (_error) {
+    // 저장소를 쓸 수 없으면 다음 방문 때 프로필을 다시 기다릴 뿐이다
+  }
+}
+
+const setUser = (user: AuthUser | null) => {
+  userRef.value = user
+  writeCachedProfile(user)
+}
+
 const syncAuthUser = async (user: User | null) => {
-  userRef.value = await toMappedUser(user)
+  setUser(await toMappedUser(user))
   readyRef.value = true
 }
 
+/**
+ * 앱 mount 전에 한 번 호출한다.
+ * 세션은 로컬 저장소에서 읽고, 프로필(role, must_change_password)은 지난 방문의 캐시로 즉시 채운 뒤
+ * 백그라운드에서 최신 값으로 갱신한다. 캐시가 없는 첫 방문에서만 프로필 조회를 기다린다.
+ */
 export async function initAuth(): Promise<void> {
   if (initPromise) return initPromise
   initPromise = (async () => {
-    const { data, error } = await supabase.auth.getUser()
-    if (error) {
+    const { data, error } = await supabase.auth.getSession()
+    const user = error ? null : (data.session?.user ?? null)
+    if (!user || !user.email) {
       userRef.value = null
       readyRef.value = true
       return
     }
-    await syncAuthUser(data.user ?? null)
+
+    const cached = readCachedProfile(user.id)
+    if (!cached) {
+      await syncAuthUser(user)
+      return
+    }
+
+    userRef.value = { ...toFallbackUser(user), ...cached }
+    readyRef.value = true
+    void syncAuthUser(user)
   })()
   return initPromise
 }
 
-supabase.auth.onAuthStateChange((_event: AuthChangeEvent, session: Session | null) => {
+supabase.auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
+  // 첫 세션은 initAuth가 처리한다. 토큰 갱신은 프로필을 바꾸지 않는다.
+  if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return
   void syncAuthUser(session?.user ?? null)
 })
 
@@ -142,7 +188,7 @@ export async function signInWithNameAndStudentId(
     password,
   })
   if (error) throw error
-  userRef.value = await toMappedUser(data.user ?? null)
+  setUser(await toMappedUser(data.user ?? null))
   readyRef.value = true
   return userRef.value
 }
@@ -150,7 +196,7 @@ export async function signInWithNameAndStudentId(
 /** 비밀번호 변경 완료 후 로컬 상태의 변경 요구 플래그를 해제합니다. */
 export function markPasswordChanged(): void {
   if (userRef.value) {
-    userRef.value = { ...userRef.value, mustChangePassword: false }
+    setUser({ ...userRef.value, mustChangePassword: false })
   }
 }
 
@@ -165,7 +211,7 @@ export async function updatePasswordWithRecovery(newPassword: string): Promise<v
   })
   if (error) throw error
 
-  userRef.value = await toMappedUser(data.user ?? null)
+  setUser(await toMappedUser(data.user ?? null))
   readyRef.value = true
 }
 

@@ -1,4 +1,4 @@
-import { supabase } from './supabaseClient'
+import { API_BASE, authHeaders as getAuthHeaders } from './api'
 
 export interface ReservationSlot {
   id: string
@@ -26,18 +26,6 @@ export const generateTimeSlots = (): string[] => {
   return slots
 }
 
-const API_BASE: string = (import.meta as any).env?.VITE_API_BASE ?? 'http://127.0.0.1:8000'
-
-const getAuthHeaders = async (): Promise<Record<string, string>> => {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession()
-  if (!session?.access_token) throw new Error('로그인이 필요합니다.')
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${session.access_token}`,
-  }
-}
 const RANGE_CACHE_TTL_MS = 10_000
 
 const rangeCache = new Map<string, { expiresAt: number; data: Record<string, ReservationSlot[]> }>()

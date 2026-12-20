@@ -1,4 +1,5 @@
 import { ref, reactive, computed, onUnmounted } from 'vue'
+import { toast } from './feedback'
 
 /** `public/bell_sound.mp3` — Vite는 public 파일을 루트 경로로 제공 */
 const BELL_SOUND_URL = '/bell_sound.mp3'
@@ -29,8 +30,6 @@ export interface UsageCounters {
 }
 
 export type DebateSide = 'positive' | 'negative'
-
-// 단일 발언자 모델은 더 이상 사용하지 않습니다. (ActiveSpeakers로 통합)
 
 export interface ActiveSpeakers {
   positive: number | null
@@ -69,6 +68,12 @@ export const formatTime = (seconds: number): string => {
   return `${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`
 }
 
+export type StepTone = 'pro' | 'con' | 'neutral'
+
+/** 단계 제목으로 진영을 판별한다 (긍정 = 찬성 색, 부정 = 반대 색) */
+export const stepTone = (title: string): StepTone =>
+  title.includes('긍정') ? 'pro' : title.includes('부정') ? 'con' : 'neutral'
+
 export const useSSUTimer = () => {
   // 기본 상태
   const timerType = ref<'none' | 'free' | 'ssu'>('none')
@@ -101,15 +106,11 @@ export const useSSUTimer = () => {
   const dualNegativeTime = ref(0)
   const isDualPositiveRunning = ref(false)
   const isDualNegativeRunning = ref(false)
-  let dualPositiveInterval: IntervalHandle | null = null
-  let dualNegativeInterval: IntervalHandle | null = null
 
   // 듀얼 타이머 서브(연속 발언 제한) 타이머: 2분 제한
   const subTurnLimitSeconds = 120
   const dualPositiveSubRemaining = ref(subTurnLimitSeconds)
   const dualNegativeSubRemaining = ref(subTurnLimitSeconds)
-  let dualPositiveSubInterval: IntervalHandle | null = null
-  let dualNegativeSubInterval: IntervalHandle | null = null
 
   // 사용 횟수 관리
   const usageCounters = reactive<UsageCounters>({
@@ -188,32 +189,6 @@ export const useSSUTimer = () => {
     return title.includes('숙의')
   })
 
-  // 현재 단계에서 발언권이 있는 토론자 계산
-  // const activeSpeaker = computed<ActiveSpeaker>(() => {
-  //   if (timerType.value !== 'ssu' || isStrategyTime.value) {
-  //     return { side: null, speakerIndex: null }
-  //   }
-  //   const title = currentStepInfo.value?.title || ''
-  //   const side: DebateSide | null = title.includes('긍정')
-  //     ? 'positive'
-  //     : title.includes('부정')
-  //       ? 'negative'
-  //       : null
-
-  //   let speakerIndex = 1
-  //   if (title.includes('교차조사')) {
-  //     if (title.includes('입론'))
-  //       speakerIndex = 3 // 교차조사의 경우 3번 -> 1번
-  //     else if (title.includes('반박')) speakerIndex = 1 // 교차조사의 경우 1번 -> 2번
-  //   } else {
-  //     if (title.includes('반박')) speakerIndex = 2
-  //     else if (title.includes('최종')) speakerIndex = 3
-  //     else if (title.includes('입론')) speakerIndex = 1
-  //   }
-
-  //   return { side, speakerIndex }
-  // })
-
   // 교차조사 동시 하이라이트 지원 버전
   const activeSpeakers = computed<ActiveSpeakers>(() => {
     if (timerType.value !== 'ssu' || isStrategyTime.value) {
@@ -252,6 +227,24 @@ export const useSSUTimer = () => {
       negative: isNegativeStep ? index : null,
     }
   })
+
+  // 오버레이(작전타임·보충질의) 종료 후 본 타이머 시간 복원
+  const restoreStepTime = (saved: number | null) => {
+    if (saved != null) {
+      currentTime.value = saved
+    } else if (timerType.value === 'ssu' || timerType.value === 'free') {
+      currentTime.value = activeSteps.value[currentStep.value].duration
+    } else {
+      currentTime.value = 600
+    }
+  }
+
+  const clearSupplementInterval = () => {
+    if (supplementInterval) {
+      clearInterval(supplementInterval)
+      supplementInterval = null
+    }
+  }
 
   // 타이머 시작/일시정지
   const toggleTimer = () => {
@@ -292,7 +285,7 @@ export const useSSUTimer = () => {
           } else {
             pauseTimer()
             if (typeof window !== 'undefined') {
-              alert(`${currentStepInfo.value?.title || '타이머'}가 종료되었습니다!`)
+              toast(`${currentStepInfo.value?.title || '타이머'} 시간이 끝났습니다`)
             }
           }
         }
@@ -367,13 +360,7 @@ export const useSSUTimer = () => {
   const endStrategyTime = () => {
     pauseTimer()
     isStrategyTime.value = false
-    if (preStrategyTime.value != null) {
-      currentTime.value = preStrategyTime.value
-    } else if (timerType.value === 'ssu' || timerType.value === 'free') {
-      currentTime.value = activeSteps.value[currentStep.value].duration
-    } else {
-      currentTime.value = 600
-    }
+    restoreStepTime(preStrategyTime.value)
     preStrategyTime.value = null
     lastStrategySide.value = null
     resetThirtySecondCue()
@@ -396,34 +383,21 @@ export const useSSUTimer = () => {
     supplementRemaining.value = supplementTimeDuration
     // 즉시 노출을 위해 currentTime을 변경하지 않음. UI는 별도 remaining을 참조
     // 내부 인터벌로 카운트다운
-    if (supplementInterval) {
-      clearInterval(supplementInterval)
-      supplementInterval = null
-    }
+    clearSupplementInterval()
     supplementInterval = setInterval(() => {
       supplementRemaining.value -= 1
       if (supplementRemaining.value <= 0) {
         endSupplementTime()
       }
     }, 1000)
-    // 남은 시간 reactive 노출을 위해 ref를 사용하지 않고, getter 함수를 제공할 예정이므로 별도 저장은 생략
   }
 
   // 보충질의 종료(원래 단계로 복귀)
   const endSupplementTime = () => {
-    if (supplementInterval) {
-      clearInterval(supplementInterval)
-      supplementInterval = null
-    }
+    clearSupplementInterval()
     isSupplementTime.value = false
     supplementRemaining.value = 0
-    if (preSupplementTime.value != null) {
-      currentTime.value = preSupplementTime.value
-    } else if (timerType.value === 'ssu' || timerType.value === 'free') {
-      currentTime.value = activeSteps.value[currentStep.value].duration
-    } else {
-      currentTime.value = 600
-    }
+    restoreStepTime(preSupplementTime.value)
     preSupplementTime.value = null
     lastSupplementSide.value = null
     // 보충질의 시작 전에 재생 중이었다면 자동 재시작
@@ -436,19 +410,10 @@ export const useSSUTimer = () => {
 
   // 보충질의 취소(사용 카운트 롤백 포함)
   const cancelSupplementTime = () => {
-    if (supplementInterval) {
-      clearInterval(supplementInterval)
-      supplementInterval = null
-    }
+    clearSupplementInterval()
     isSupplementTime.value = false
     supplementRemaining.value = 0
-    if (preSupplementTime.value != null) {
-      currentTime.value = preSupplementTime.value
-    } else if (timerType.value === 'ssu' || timerType.value === 'free') {
-      currentTime.value = activeSteps.value[currentStep.value].duration
-    } else {
-      currentTime.value = 600
-    }
+    restoreStepTime(preSupplementTime.value)
     if (lastSupplementSide.value) {
       const side = lastSupplementSide.value
       if (usageCounters[side].supplementaryQuestion > 0) {
@@ -467,13 +432,7 @@ export const useSSUTimer = () => {
   const cancelStrategyTime = () => {
     pauseTimer()
     isStrategyTime.value = false
-    if (preStrategyTime.value != null) {
-      currentTime.value = preStrategyTime.value
-    } else if (timerType.value === 'ssu' || timerType.value === 'free') {
-      currentTime.value = activeSteps.value[currentStep.value].duration
-    } else {
-      currentTime.value = 600
-    }
+    restoreStepTime(preStrategyTime.value)
     if (lastStrategySide.value) {
       const side = lastStrategySide.value
       if (usageCounters[side].strategyTime > 0) {
@@ -537,54 +496,44 @@ export const useSSUTimer = () => {
     usageCounters[side][type] = current >= maxCount ? 0 : current + 1
   }
 
-  // 시간 포맷팅
-  const formatTime = (seconds: number): string => {
-    const minutes = Math.floor(seconds / 60)
-    const remainingSeconds = seconds % 60
-    return `${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`
-  }
-
   // 듀얼 타이머 제어 및 초기화
-  const stopInterval = (
-    idRef: { value?: IntervalHandle | null } | (() => IntervalHandle | null),
-    setter?: (v: IntervalHandle | null) => void,
-  ) => {
-    const id = typeof idRef === 'function' ? idRef() : idRef.value
-    if (id) {
-      clearInterval(id)
-      if (typeof idRef === 'function') {
-        setter && setter(null)
-      } else {
-        idRef.value = null as any
-      }
-    }
+  const dualSides = {
+    positive: {
+      time: dualPositiveTime,
+      running: isDualPositiveRunning,
+      subRemaining: dualPositiveSubRemaining,
+    },
+    negative: {
+      time: dualNegativeTime,
+      running: isDualNegativeRunning,
+      subRemaining: dualNegativeSubRemaining,
+    },
+  }
+  const dualIntervals: Record<
+    DebateSide,
+    { main: IntervalHandle | null; sub: IntervalHandle | null }
+  > = {
+    positive: { main: null, sub: null },
+    negative: { main: null, sub: null },
+  }
+  const otherSide = (side: DebateSide): DebateSide =>
+    side === 'positive' ? 'negative' : 'positive'
+
+  const clearDualIntervals = (side: DebateSide) => {
+    const handles = dualIntervals[side]
+    if (handles.main) clearInterval(handles.main)
+    if (handles.sub) clearInterval(handles.sub)
+    handles.main = null
+    handles.sub = null
   }
 
-  const stopDualIntervals = () => {
-    if (dualPositiveInterval) {
-      clearInterval(dualPositiveInterval)
-      dualPositiveInterval = null
-    }
-    if (dualNegativeInterval) {
-      clearInterval(dualNegativeInterval)
-      dualNegativeInterval = null
-    }
-  }
-
-  const stopDualSubIntervals = () => {
-    if (dualPositiveSubInterval) {
-      clearInterval(dualPositiveSubInterval)
-      dualPositiveSubInterval = null
-    }
-    if (dualNegativeSubInterval) {
-      clearInterval(dualNegativeSubInterval)
-      dualNegativeSubInterval = null
-    }
+  const stopAllDualIntervals = () => {
+    clearDualIntervals('positive')
+    clearDualIntervals('negative')
   }
 
   const initializeDualTimersForCurrentStep = () => {
-    stopDualIntervals()
-    stopDualSubIntervals()
+    stopAllDualIntervals()
     isDualPositiveRunning.value = false
     isDualNegativeRunning.value = false
     if (isCedaFreeDebateStep.value) {
@@ -602,111 +551,53 @@ export const useSSUTimer = () => {
   }
 
   const pauseDualSide = (side: DebateSide) => {
-    if (side === 'positive') {
-      if (dualPositiveInterval) clearInterval(dualPositiveInterval)
-      dualPositiveInterval = null
-      isDualPositiveRunning.value = false
-      if (dualPositiveSubInterval) clearInterval(dualPositiveSubInterval)
-      dualPositiveSubInterval = null
-    } else {
-      if (dualNegativeInterval) clearInterval(dualNegativeInterval)
-      dualNegativeInterval = null
-      isDualNegativeRunning.value = false
-      if (dualNegativeSubInterval) clearInterval(dualNegativeSubInterval)
-      dualNegativeSubInterval = null
-    }
+    clearDualIntervals(side)
+    dualSides[side].running.value = false
   }
 
   const startDualSide = (side: DebateSide) => {
-    const isPos = side === 'positive'
-    const timeRef = isPos ? dualPositiveTime : dualNegativeTime
-    const runningRef = isPos ? isDualPositiveRunning : isDualNegativeRunning
-    const otherRunningRef = isPos ? isDualNegativeRunning : isDualPositiveRunning
-    let mainInterval = isPos ? dualPositiveInterval : dualNegativeInterval
-    let subInterval = isPos ? dualPositiveSubInterval : dualNegativeSubInterval
-    const setMain = (v: IntervalHandle | null) =>
-      isPos ? (dualPositiveInterval = v) : (dualNegativeInterval = v)
-    const setSub = (v: IntervalHandle | null) =>
-      isPos ? (dualPositiveSubInterval = v) : (dualNegativeSubInterval = v)
-    const subRemainRef = isPos ? dualPositiveSubRemaining : dualNegativeSubRemaining
-
-    if (timeRef.value <= 0) return
+    const own = dualSides[side]
+    const other = dualSides[otherSide(side)]
+    if (own.time.value <= 0) return
 
     // 반대쪽 자동 일시정지
-    if (otherRunningRef.value) pauseDualSide(isPos ? 'negative' : 'positive')
+    if (other.running.value) pauseDualSide(otherSide(side))
+    // 발언권이 넘어왔으므로 반대편의 연속 발언 제한을 초기화
+    other.subRemaining.value = Math.min(subTurnLimitSeconds, other.time.value)
 
-    // 반대편 타이머가 시작되었으므로(지금 이 측이 시작), 반대편의 서브 타이머를 초기화
-    if (isPos) {
-      dualNegativeSubRemaining.value = Math.min(subTurnLimitSeconds, dualNegativeTime.value)
-    } else {
-      dualPositiveSubRemaining.value = Math.min(subTurnLimitSeconds, dualPositiveTime.value)
-    }
+    own.running.value = true
+    const handles = dualIntervals[side]
+    handles.main = setInterval(() => {
+      own.time.value -= 1
+      if (own.time.value <= 0) {
+        pauseDualSide(side)
+        own.subRemaining.value = subTurnLimitSeconds
+      }
+    }, 1000)
 
-    runningRef.value = true
-    setMain(
-      setInterval(() => {
-        timeRef.value -= 1
-        if (timeRef.value <= 0) {
-          const id = isPos ? dualPositiveInterval : dualNegativeInterval
-          if (id) clearInterval(id)
-          setMain(null)
-          runningRef.value = false
-          const sid = isPos ? dualPositiveSubInterval : dualNegativeSubInterval
-          if (sid) clearInterval(sid)
-          setSub(null)
-          subRemainRef.value = subTurnLimitSeconds
-        }
-      }, 1000),
-    )
-
-    // 서브 타이머 시작 (같은 편 재시작 시 남은 시간을 유지)
-    if (subInterval) clearInterval(subInterval)
-    setSub(
-      setInterval(() => {
-        subRemainRef.value -= 1
-        if (subRemainRef.value <= 0) {
-          const id = isPos ? dualPositiveInterval : dualNegativeInterval
-          if (id) clearInterval(id)
-          setMain(null)
-          runningRef.value = false
-          const sid = isPos ? dualPositiveSubInterval : dualNegativeSubInterval
-          if (sid) clearInterval(sid)
-          setSub(null)
-          subRemainRef.value = Math.min(subTurnLimitSeconds, timeRef.value)
-        }
-      }, 1000),
-    )
+    // 연속 발언 제한 (같은 편 재시작 시 남은 시간을 유지)
+    if (handles.sub) clearInterval(handles.sub)
+    handles.sub = setInterval(() => {
+      own.subRemaining.value -= 1
+      if (own.subRemaining.value <= 0) {
+        pauseDualSide(side)
+        own.subRemaining.value = Math.min(subTurnLimitSeconds, own.time.value)
+      }
+    }, 1000)
   }
 
   const toggleDualTimer = (side: DebateSide) => {
     if (!isCedaFreeDebateStep.value) return
-    if (side === 'positive') {
-      isDualPositiveRunning.value ? pauseDualSide('positive') : startDualSide('positive')
-    } else {
-      isDualNegativeRunning.value ? pauseDualSide('negative') : startDualSide('negative')
-    }
+    if (dualSides[side].running.value) pauseDualSide(side)
+    else startDualSide(side)
   }
 
   const resetDualTimer = (side: DebateSide) => {
     if (!isCedaFreeDebateStep.value) return
-    const duration = activeSteps.value[currentStep.value]?.duration ?? 0
-    if (side === 'positive') {
-      if (dualPositiveInterval) clearInterval(dualPositiveInterval)
-      dualPositiveInterval = null
-      isDualPositiveRunning.value = false
-      dualPositiveTime.value = duration
-      if (dualPositiveSubInterval) clearInterval(dualPositiveSubInterval)
-      dualPositiveSubInterval = null
-      dualPositiveSubRemaining.value = Math.min(subTurnLimitSeconds, dualPositiveTime.value)
-    } else {
-      if (dualNegativeInterval) clearInterval(dualNegativeInterval)
-      dualNegativeInterval = null
-      isDualNegativeRunning.value = false
-      dualNegativeTime.value = duration
-      if (dualNegativeSubInterval) clearInterval(dualNegativeSubInterval)
-      dualNegativeSubInterval = null
-      dualNegativeSubRemaining.value = Math.min(subTurnLimitSeconds, dualNegativeTime.value)
-    }
+    const own = dualSides[side]
+    pauseDualSide(side)
+    own.time.value = activeSteps.value[currentStep.value]?.duration ?? 0
+    own.subRemaining.value = Math.min(subTurnLimitSeconds, own.time.value)
   }
 
   // 컴포넌트 언마운트 시 정리
@@ -715,12 +606,8 @@ export const useSSUTimer = () => {
       clearInterval(timerInterval)
       timerInterval = null
     }
-    if (supplementInterval) {
-      clearInterval(supplementInterval)
-      supplementInterval = null
-    }
-    stopDualIntervals()
-    stopDualSubIntervals()
+    clearSupplementInterval()
+    stopAllDualIntervals()
     clearThirtySecondCue()
   }
 
@@ -775,7 +662,6 @@ export const useSSUTimer = () => {
     ssuSteps: steps,
     cedaSteps,
     activeSteps,
-    //activeSpeaker,
     activeSpeakers,
 
     // 메서드

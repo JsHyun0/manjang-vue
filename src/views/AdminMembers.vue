@@ -1,136 +1,170 @@
 <template>
-  <div class="members-page">
-    <section v-if="!isAuthReady" class="state-card">
-      <h2>권한 확인 중</h2>
+  <div class="page members-page">
+    <section v-if="!isAuthReady" class="card state" aria-busy="true">
+      <h1 class="section-title">권한 확인 중</h1>
       <p>잠시만 기다려주세요.</p>
     </section>
 
-    <section v-else-if="!isAdmin" class="state-card denied">
-      <h2>접근 권한이 없습니다</h2>
+    <section v-else-if="!isAdmin" class="card state">
+      <h1 class="section-title">접근 권한이 없습니다</h1>
       <p>관리자 계정으로 로그인한 경우에만 회원 관리 페이지를 사용할 수 있습니다.</p>
-      <router-link class="go-link" to="/home">홈으로 이동</router-link>
+      <router-link class="btn" to="/home">홈으로 이동</router-link>
     </section>
 
     <template v-else>
-      <section class="head">
+      <header class="page-head">
         <div>
-          <p class="eyebrow">Admin Workspace</p>
-          <h1>회원 관리</h1>
-          <p>멤버 시트 동기화로 회원을 등록/갱신합니다. (매 학기 초 3월/9월 말 권장)</p>
+          <h1 class="page-title">회원 관리</h1>
+          <p class="page-desc">
+            멤버 시트 동기화로 회원을 등록하고 갱신합니다. 매 학기 초(3월·9월 말)에 한 번씩
+            권장합니다.
+          </p>
         </div>
-        <div class="head-actions">
-          <button type="button" class="btn ghost" :disabled="membersLoading" @click="loadMembers">
-            새로고침
-          </button>
-        </div>
-      </section>
+      </header>
 
-      <section class="sync-panel">
-        <h2>멤버 시트 동기화</h2>
+      <section class="card sync">
+        <h2 class="section-title">멤버 시트 동기화</h2>
         <p class="sync-desc">
-          구글 스프레드시트(서버에 설정된 명단 시트)를 읽어 신규 회원을 등록하고 기존 회원 정보를
-          갱신합니다. 신규 회원의 초기 비밀번호는 <strong>학번</strong>이며, 최초 로그인 시 비밀번호
-          변경이 강제됩니다. 시트에 없는 기존 회원은 변경하지 않습니다.
+          서버에 설정된 구글 스프레드시트 명단을 읽어 신규 회원을 등록하고 기존 회원 정보를
+          갱신합니다. 신규 회원의 초기 비밀번호는 <strong>학번</strong>이며, 첫 로그인 때 비밀번호를
+          바꿔야 합니다. 시트에 없는 기존 회원은 변경하지 않습니다.
         </p>
 
         <div class="sync-actions">
-          <button type="button" class="btn primary" :disabled="syncing" @click="runSheetSync">
-            {{ syncing && syncSource === 'sheet' ? '동기화 중...' : '구글시트에서 동기화' }}
+          <button type="button" class="btn btn-primary" :disabled="syncing" @click="runSheetSync">
+            {{ syncing && syncSource === 'sheet' ? '동기화 중' : '구글시트에서 동기화' }}
           </button>
-
-          <div class="csv-fallback">
-            <span>구글시트를 읽을 수 없다면 CSV 파일로 동기화하세요:</span>
-            <input
-              ref="csvInput"
-              type="file"
-              accept=".csv,text/csv"
-              :disabled="syncing"
-              @change="runCsvSync"
-            />
-          </div>
+          <button type="button" class="btn" :disabled="syncing" @click="csvInput?.click()">
+            <Upload :size="16" :stroke-width="1.5" aria-hidden="true" />
+            {{ syncing && syncSource === 'csv' ? '동기화 중' : 'CSV 파일로 동기화' }}
+          </button>
+          <input
+            ref="csvInput"
+            class="sr-only"
+            type="file"
+            accept=".csv,text/csv"
+            tabindex="-1"
+            aria-hidden="true"
+            :disabled="syncing"
+            @change="runCsvSync"
+          />
         </div>
+        <p class="field-hint">구글시트를 읽을 수 없을 때는 명단을 CSV로 내려받아 올리세요.</p>
 
-        <p v-if="syncError" class="sync-error">{{ syncError }}</p>
+        <p v-if="syncError" class="notice notice-error" role="alert">{{ syncError }}</p>
 
-        <div v-if="syncResult" class="sync-result">
-          <h3>동기화 결과 ({{ syncResult.source === 'sheet' ? '구글시트' : 'CSV 파일' }})</h3>
-          <ul class="result-summary">
-            <li>
-              시트 회원 수: <strong>{{ syncResult.total_rows }}</strong>
-            </li>
-            <li class="ok">
-              신규 등록: <strong>{{ syncResult.created }}</strong>
-            </li>
-            <li>
-              정보 갱신: <strong>{{ syncResult.updated }}</strong>
-            </li>
-            <li>
-              변경 없음: <strong>{{ syncResult.unchanged }}</strong>
-            </li>
-          </ul>
+        <div v-if="syncResult" class="sync-result" role="status">
+          <h3 class="result-title">
+            동기화 결과 · {{ syncResult.source === 'sheet' ? '구글시트' : 'CSV 파일' }}
+          </h3>
+          <dl class="result-figures">
+            <div>
+              <dt>시트 회원 수</dt>
+              <dd class="num">{{ syncResult.total_rows }}</dd>
+            </div>
+            <div>
+              <dt>신규 등록</dt>
+              <dd class="num" :class="{ 'is-new': syncResult.created > 0 }">
+                {{ syncResult.created }}
+              </dd>
+            </div>
+            <div>
+              <dt>정보 갱신</dt>
+              <dd class="num">{{ syncResult.updated }}</dd>
+            </div>
+            <div>
+              <dt>변경 없음</dt>
+              <dd class="num">{{ syncResult.unchanged }}</dd>
+            </div>
+          </dl>
           <p v-if="syncResult.created_names.length > 0" class="created-names">
             신규: {{ syncResult.created_names.join(', ') }}
           </p>
-          <div v-if="syncResult.errors.length > 0" class="result-errors">
+          <div v-if="syncResult.errors.length > 0" class="notice notice-error">
             <strong>오류 {{ syncResult.errors.length }}건</strong>
-            <ul>
+            <ul class="error-list">
               <li v-for="(err, index) in syncResult.errors" :key="index">{{ err }}</li>
             </ul>
           </div>
         </div>
       </section>
 
-      <section class="list-panel">
+      <section class="card list">
         <div class="list-head">
-          <h2>회원 목록</h2>
-          <span>{{ filteredMembers.length }} / {{ members.length }}명</span>
+          <h2 class="section-title">회원 목록</h2>
+          <span class="list-count num">{{ filteredMembers.length }} / {{ members.length }}명</span>
         </div>
 
-        <input
-          v-model="memberQuery"
-          class="member-search"
-          type="text"
-          placeholder="이름, 학번, 학과 검색"
-          autocomplete="off"
-        />
+        <div class="list-tools">
+          <label class="sr-only" for="member-search">회원 검색</label>
+          <input
+            id="member-search"
+            v-model="memberQuery"
+            class="input member-search"
+            type="search"
+            placeholder="이름, 학번, 학과 검색"
+            autocomplete="off"
+          />
+          <button type="button" class="btn" :disabled="membersLoading" @click="loadMembers">
+            <RefreshCw :size="16" :stroke-width="1.5" aria-hidden="true" />
+            새로고침
+          </button>
+        </div>
 
-        <p v-if="membersLoading" class="state-line">회원 목록을 불러오는 중입니다.</p>
-        <p v-else-if="membersError" class="state-line error">{{ membersError }}</p>
-        <p v-else-if="filteredMembers.length === 0" class="state-line">표시할 회원이 없습니다.</p>
+        <p v-if="membersError && !membersLoading" class="notice notice-error" role="alert">
+          {{ membersError }}
+        </p>
+        <p v-else-if="!membersLoading && filteredMembers.length === 0" class="empty">
+          표시할 회원이 없습니다.
+        </p>
 
-        <div v-else class="table-wrap">
-          <table>
+        <div v-else class="table-wrap" :aria-busy="membersLoading">
+          <table class="table member-table">
             <thead>
               <tr>
-                <th>이름</th>
-                <th>학번</th>
-                <th>학과</th>
-                <th>기수</th>
-                <th>상태</th>
-                <th></th>
+                <th scope="col">이름</th>
+                <th scope="col">학번</th>
+                <th scope="col">학과</th>
+                <th scope="col">기수</th>
+                <th scope="col">상태</th>
+                <th scope="col"><span class="sr-only">관리</span></th>
               </tr>
             </thead>
-            <tbody>
+            <tbody v-if="membersLoading && members.length === 0">
+              <tr v-for="n in 6" :key="n">
+                <td><span class="skeleton sk sk-name" /></td>
+                <td><span class="skeleton sk sk-id" /></td>
+                <td><span class="skeleton sk sk-major" /></td>
+                <td><span class="skeleton sk sk-gen" /></td>
+                <td><span class="skeleton sk sk-status" /></td>
+                <td class="row-actions"><span class="skeleton sk sk-action" /></td>
+              </tr>
+            </tbody>
+            <tbody v-else>
               <tr v-for="member in filteredMembers" :key="member.id">
                 <td>
-                  {{ member.name }}
-                  <span v-if="member.role === 'admin'" class="mini-badge admin">관리자</span>
+                  <span class="name-cell">
+                    {{ member.name }}
+                    <span v-if="member.role === 'admin'" class="chip chip-accent">관리자</span>
+                  </span>
                 </td>
-                <td>{{ member.student_id }}</td>
+                <td class="num">{{ member.student_id }}</td>
                 <td>{{ member.major || '-' }}</td>
-                <td>{{ member.generation || '-' }}</td>
+                <td class="num">{{ member.generation || '-' }}</td>
                 <td>
-                  <span v-if="member.must_change_password" class="mini-badge pending">초기PW</span>
-                  <span v-else class="mini-badge active">사용 중</span>
+                  <span v-if="member.must_change_password" class="chip chip-warning">
+                    초기 비밀번호
+                  </span>
+                  <span v-else class="chip">사용 중</span>
                 </td>
                 <td class="row-actions">
                   <button
                     type="button"
-                    class="btn tiny danger"
+                    class="btn btn-sm btn-danger"
                     :disabled="resettingId === member.id"
                     @click="resetPassword(member)"
                   >
-                    {{ resettingId === member.id ? '초기화 중...' : '비밀번호 초기화' }}
+                    {{ resettingId === member.id ? '초기화 중' : '비밀번호 초기화' }}
                   </button>
                 </td>
               </tr>
@@ -144,7 +178,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { RefreshCw, Upload } from 'lucide-vue-next'
 import { useAuth } from '@/lib/auth'
+import { confirmDialog, toastError, toastSuccess } from '@/lib/feedback'
 import {
   fetchMembers,
   resetMemberPassword,
@@ -210,7 +246,12 @@ const runSync = async (input: { csvText?: string }) => {
 
 const runSheetSync = async () => {
   if (!isAdmin.value || syncing.value) return
-  if (!confirm('구글시트 명단으로 회원을 동기화하시겠습니까?')) return
+  const ok = await confirmDialog({
+    title: '구글시트 명단으로 동기화할까요?',
+    message: '신규 회원을 등록하고 기존 회원 정보를 갱신합니다. 시트에 없는 회원은 그대로 둡니다.',
+    confirmLabel: '동기화',
+  })
+  if (!ok) return
   syncSource.value = 'sheet'
   await runSync({})
 }
@@ -220,7 +261,12 @@ const runCsvSync = async (event: Event) => {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
-  if (!confirm(`'${file.name}' 파일로 회원을 동기화하시겠습니까?`)) {
+  const ok = await confirmDialog({
+    title: 'CSV 파일로 동기화할까요?',
+    message: `'${file.name}' 파일의 명단으로 신규 회원을 등록하고 기존 회원 정보를 갱신합니다.`,
+    confirmLabel: '동기화',
+  })
+  if (!ok) {
     input.value = ''
     return
   }
@@ -235,19 +281,20 @@ const runCsvSync = async (event: Event) => {
 
 const resetPassword = async (member: MemberProfile) => {
   if (!isAdmin.value) return
-  if (
-    !confirm(
-      `${member.name}(${member.student_id})의 비밀번호를 학번으로 초기화하시겠습니까?\n다음 로그인 시 비밀번호 변경이 강제됩니다.`,
-    )
-  ) {
-    return
-  }
+  const ok = await confirmDialog({
+    title: `${member.name}(${member.student_id})의 비밀번호를 초기화할까요?`,
+    message: '비밀번호가 학번으로 돌아가고, 다음 로그인 때 새 비밀번호를 정해야 합니다.',
+    confirmLabel: '초기화',
+    danger: true,
+  })
+  if (!ok) return
   resettingId.value = member.id
   try {
     await resetMemberPassword(member.id)
+    toastSuccess(`${member.name}의 비밀번호를 학번으로 초기화했습니다.`)
     await loadMembers()
   } catch (error: any) {
-    alert(error?.message || '비밀번호 초기화에 실패했습니다.')
+    toastError(error?.message || '비밀번호 초기화에 실패했습니다.')
   } finally {
     resettingId.value = null
   }
@@ -266,320 +313,180 @@ watch(isAdmin, (nextIsAdmin) => {
 
 <style scoped>
 .members-page {
-  min-height: 100vh;
-  padding: 1.5rem;
-  background:
-    radial-gradient(circle at 0% 0%, rgba(66, 108, 142, 0.14), transparent 35%),
-    linear-gradient(160deg, #f5f9fb, #eef4f7);
-}
-
-.state-card {
-  max-width: 860px;
-  margin: 0 auto;
-  border-radius: 14px;
-  border: 1px dashed #bccbd4;
-  background: #fff;
-  padding: 2rem;
-  text-align: center;
-  color: #3f545f;
-}
-
-.state-card.denied {
-  border-color: #efc7c7;
-  color: #7c3a3a;
-}
-
-.go-link {
-  display: inline-block;
-  margin-top: 1rem;
-  text-decoration: none;
-  color: #1d5f7f;
-  font-weight: 700;
-}
-
-.head {
-  max-width: 1100px;
-  margin: 0 auto 1rem;
-  border-radius: 14px;
-  border: 1px solid #b8c9d5;
-  background: linear-gradient(140deg, #ffffff, #edf4f8);
-  padding: 1rem 1.2rem;
   display: flex;
-  justify-content: space-between;
-  gap: 1rem;
+  flex-direction: column;
+  gap: var(--sp-4);
 }
 
-.eyebrow {
-  margin: 0;
-  color: #2f5f79;
-  font-size: 0.78rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.members-page .page-head {
+  margin-bottom: var(--sp-2);
 }
 
-.head h1 {
-  margin: 0.3rem 0;
-  color: #1e4256;
-}
-
-.head p {
-  margin: 0;
-  color: #4b5f6b;
-}
-
-.head-actions {
+.state {
+  max-width: 560px;
+  width: 100%;
+  margin: var(--sp-8) auto 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--sp-3);
+  text-align: center;
+  color: var(--text-2);
+  font-size: 14px;
 }
 
-.sync-panel,
-.list-panel {
-  max-width: 1100px;
-  margin: 0 auto 1rem;
-  border-radius: 14px;
-  border: 1px solid #c0d1dc;
-  background: #fff;
-  padding: 1rem 1.2rem;
+.state .section-title {
+  color: var(--text);
 }
 
-.sync-panel h2,
-.list-panel h2 {
-  margin: 0 0 0.6rem;
-  color: #23495d;
+.sync {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
 }
 
 .sync-desc {
-  margin: 0 0 0.8rem;
-  color: #4b5f6b;
-  font-size: 0.9rem;
-  line-height: 1.6;
+  max-width: 72ch;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.sync-desc strong {
+  font-weight: 700;
+  color: var(--text);
 }
 
 .sync-actions {
   display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-
-.csv-fallback {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
   flex-wrap: wrap;
-  color: #5b6f7b;
-  font-size: 0.85rem;
-}
-
-.csv-fallback input {
-  font-size: 0.85rem;
-}
-
-.sync-error {
-  margin: 0.8rem 0 0;
-  color: #b42323;
-  font-size: 0.9rem;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
 }
 
 .sync-result {
-  margin-top: 1rem;
-  border: 1px solid #cfe0d8;
-  background: #f6fbf8;
-  border-radius: 12px;
-  padding: 0.9rem;
-}
-
-.sync-result h3 {
-  margin: 0 0 0.5rem;
-  color: #1e5a41;
-  font-size: 0.98rem;
-}
-
-.result-summary {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: flex;
-  gap: 1rem;
-  flex-wrap: wrap;
-  color: #3f5a4d;
-  font-size: 0.9rem;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
 }
 
-.result-summary .ok strong {
-  color: #17734f;
+.result-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.result-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-8);
+}
+
+.result-figures dt {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.result-figures dd {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.result-figures dd.is-new {
+  color: var(--positive);
 }
 
 .created-names {
-  margin: 0.6rem 0 0;
-  color: #3f5a4d;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
 }
 
-.result-errors {
-  margin-top: 0.7rem;
-  border-top: 1px dashed #d1e0d8;
-  padding-top: 0.6rem;
-  color: #8f3d3d;
-  font-size: 0.85rem;
-}
-
-.result-errors ul {
-  margin: 0.4rem 0 0;
-  padding-left: 1.2rem;
+.error-list {
+  margin-top: var(--sp-1);
+  padding-left: var(--sp-5);
 }
 
 .list-head {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  gap: var(--sp-3);
 }
 
-.list-head span {
-  color: #546875;
-  font-size: 0.86rem;
+.list-count {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+.list-tools {
+  display: flex;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0 var(--sp-4);
 }
 
 .member-search {
-  width: 100%;
   max-width: 320px;
-  margin: 0.6rem 0 0.8rem;
-  border: 1px solid #ccdae2;
-  border-radius: 10px;
-  padding: 0.55rem 0.7rem;
-  font-size: 0.9rem;
-  background: #fafcfe;
-  box-sizing: border-box;
-}
-
-.member-search:focus {
-  outline: none;
-  border-color: #7aa5bd;
-  box-shadow: 0 0 0 3px rgba(80, 130, 160, 0.14);
-}
-
-.state-line {
-  color: #546875;
-  margin: 0.4rem 0 0;
-}
-
-.state-line.error {
-  color: #b42323;
 }
 
 .table-wrap {
   overflow-x: auto;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.88rem;
-}
-
-th,
-td {
-  text-align: left;
-  padding: 0.55rem 0.6rem;
-  border-bottom: 1px solid #e3ecf1;
-  color: #26404f;
+.member-table th,
+.member-table td {
   white-space: nowrap;
 }
 
-th {
-  color: #546875;
-  font-size: 0.78rem;
-  font-weight: 700;
-}
-
-.mini-badge {
+.name-cell {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 700;
-  margin-left: 0.3rem;
-}
-
-.mini-badge.admin {
-  background: #e7f7ee;
-  border: 1px solid #b4e1cd;
-  color: #166347;
-}
-
-.mini-badge.pending {
-  background: #fef7e7;
-  border: 1px solid #f2dfae;
-  color: #92600a;
-  margin-left: 0;
-}
-
-.mini-badge.active {
-  background: #eef4fe;
-  border: 1px solid #c7dbf7;
-  color: #2d6cdf;
-  margin-left: 0;
+  gap: var(--sp-2);
+  font-weight: 500;
 }
 
 .row-actions {
   text-align: right;
 }
 
-.btn {
-  border: none;
-  border-radius: 10px;
-  height: 38px;
-  padding: 0 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.sk {
+  display: inline-block;
+  height: 16px;
+  vertical-align: middle;
 }
 
-.btn.ghost {
-  background: #eef4f8;
-  border: 1px solid #c7d8e2;
-  color: #24505f;
+.sk-name {
+  width: 56px;
 }
 
-.btn.primary {
-  background: #1e5a7a;
-  color: #fff;
-  align-self: flex-start;
+.sk-id {
+  width: 72px;
 }
 
-.btn.tiny {
-  height: 30px;
-  padding: 0 0.6rem;
-  font-size: 0.78rem;
-  border-radius: 8px;
+.sk-major {
+  width: 112px;
 }
 
-.btn.danger {
-  background: #fff;
-  border: 1px solid rgba(225, 29, 72, 0.25);
-  color: #be123c;
+.sk-gen {
+  width: 32px;
 }
 
-.btn.danger:hover {
-  background: #fff5f5;
+.sk-status {
+  width: 56px;
+  height: 24px;
 }
 
-.btn:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
+.sk-action {
+  width: 104px;
+  height: 32px;
 }
 
-@media (max-width: 760px) {
-  .members-page {
-    padding: 0.9rem;
-  }
-
-  .head {
-    flex-direction: column;
+@media (max-width: 768px) {
+  .member-search {
+    max-width: none;
   }
 }
 </style>
