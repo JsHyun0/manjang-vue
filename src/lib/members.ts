@@ -67,14 +67,6 @@ export const changeMyPassword = async (newPassword: string): Promise<void> => {
   )
 }
 
-export const fetchMyProfile = async (): Promise<MemberProfile> => {
-  return requestJson<MemberProfile>(
-    '/members/me',
-    { headers: await authHeaders() },
-    '내 정보를 불러오지 못했습니다.',
-  )
-}
-
 export const fetchMyDebates = async (): Promise<MyDebate[]> => {
   return requestJson<MyDebate[]>(
     '/members/me/debates',

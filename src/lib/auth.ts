@@ -4,7 +4,6 @@ import { supabase } from './supabaseClient'
 import { lookupLoginEmail } from './members'
 
 type AuthRole = 'member' | 'admin'
-type AuthProvider = 'supabase'
 
 type AuthUser = {
   id: string
@@ -13,7 +12,6 @@ type AuthUser = {
   studentId: string
   major: string
   role: AuthRole
-  provider: AuthProvider
   mustChangePassword: boolean
 }
 
@@ -63,7 +61,6 @@ const toFallbackUser = (user: User): AuthUser => {
     studentId: readMetadataField(user, 'student_id', 'sid'),
     major: readMetadataField(user, 'major'),
     role: 'member',
-    provider: 'supabase',
     mustChangePassword: false,
   }
 }
@@ -97,7 +94,6 @@ const toMappedUser = async (user: User | null): Promise<AuthUser | null> => {
     studentId: profile.student_id?.trim() || fallback.studentId,
     major: profile.major?.trim() || fallback.major,
     role: normalizeRole(profile.role),
-    provider: 'supabase',
     mustChangePassword: profile.must_change_password === true,
   }
 }
@@ -229,8 +225,6 @@ export function useAuth() {
   const userEmail = computed(() => userRef.value?.email ?? '')
   const userStudentId = computed(() => userRef.value?.studentId ?? '')
   const userMajor = computed(() => userRef.value?.major ?? '')
-  const userRole = computed<AuthRole>(() => userRef.value?.role ?? 'member')
-  const authProvider = computed<AuthProvider>(() => userRef.value?.provider ?? 'supabase')
   const isAuthReady = computed(() => readyRef.value)
   const mustChangePassword = computed(() => userRef.value?.mustChangePassword === true)
 
@@ -242,8 +236,6 @@ export function useAuth() {
     userEmail,
     userStudentId,
     userMajor,
-    userRole,
-    authProvider,
     isAuthReady,
     mustChangePassword,
   }

@@ -1,4 +1,4 @@
-import { API_BASE, authHeaders as getAuthHeaders } from './api'
+import { authHeaders, requestJson } from './api'
 
 export interface ReservationSlot {
   id: string
@@ -77,10 +77,6 @@ const generateHalfHourSlotsBetween = (startIso: string, endIso: string): string[
   return slots
 }
 
-const isAbortError = (error: unknown): boolean => {
-  return error instanceof DOMException && error.name === 'AbortError'
-}
-
 const cloneByDate = (
   byDate: Record<string, ReservationSlot[]>,
   dateKeys: string[],
@@ -91,8 +87,6 @@ const cloneByDate = (
   })
   return cloned
 }
-
-const buildRangeCacheKey = (dateKeys: string[]): string => dateKeys.join('|')
 
 const pruneRangeCache = () => {
   const now = Date.now()
@@ -107,53 +101,23 @@ const invalidateRangeCache = () => {
   rangeCache.clear()
 }
 
-const isMemoryReservationId = (reservationId: string): boolean => reservationId.startsWith('memory-')
-
-const parseApiReservationId = (reservation: ApiReservation): string => {
-  const id = reservation.id?.trim()
-  if (!id) return `memory-remote-${reservation.starts_at}-${reservation.ends_at}-${reservation.reserved_by_name ?? 'anon'}`
-  return id
+/** 예약 한 건을 30분 단위 슬롯으로 펼친다. */
+const toSlots = (r: ApiReservation, date: string): ReservationSlot[] => {
+  const name = r.reserved_by_name || r.reserved_by || '익명'
+  return generateHalfHourSlotsBetween(r.starts_at, r.ends_at).map((timeSlot) => ({
+    id: r.id,
+    date,
+    timeSlot,
+    name,
+    title: r.title?.trim() || null,
+    reservedBy: r.reserved_by ?? null,
+    startsAt: r.starts_at,
+    endsAt: r.ends_at,
+    allowSimultaneous: r.allow_simultaneous ?? false,
+  }))
 }
 
-export const listReservationsByDate = async (
-  date: string,
-  options: ReservationListOptions = {},
-): Promise<ReservationSlot[]> => {
-  try {
-    const res = await fetch(`${API_BASE}/reservations?date=${encodeURIComponent(date)}`, {
-      signal: options.signal,
-    })
-    if (!res.ok) throw new Error(`Failed to fetch reservations: ${res.status}`)
-    const data: ApiReservation[] = await res.json()
-    const flattened: ReservationSlot[] = []
-    for (const r of data) {
-      const slots = generateHalfHourSlotsBetween(r.starts_at, r.ends_at)
-      for (const time of slots) {
-        const displayName = r.reserved_by_name || r.reserved_by || '익명'
-        flattened.push({
-          id: parseApiReservationId(r),
-          date,
-          timeSlot: time,
-          name: displayName,
-          title: r.title?.trim() || null,
-          reservedBy: r.reserved_by ?? null,
-          startsAt: r.starts_at,
-          endsAt: r.ends_at,
-          allowSimultaneous: r.allow_simultaneous ?? false,
-        })
-      }
-    }
-    // merge with local memory
-    const mem = memoryByDate.get(date) ?? []
-    return [...flattened, ...mem]
-  } catch (e) {
-    if (isAbortError(e)) throw e
-    console.error(e)
-    // fallback to local memory cache
-    return memoryByDate.get(date) ?? []
-  }
-}
-
+/** 실패하면 예외를 던진다. 호출한 쪽에서 빈 목록으로 둘지 정한다. */
 export const listReservationsByDateRange = async (
   dateKeys: string[],
   options: ReservationListOptions = {},
@@ -162,73 +126,39 @@ export const listReservationsByDateRange = async (
   if (uniqueSorted.length === 0) return {}
 
   pruneRangeCache()
-  const cacheKey = buildRangeCacheKey(uniqueSorted)
+  const cacheKey = uniqueSorted.join('|')
   const cached = rangeCache.get(cacheKey)
-  if (cached && cached.expiresAt > Date.now()) {
-    return cloneByDate(cached.data, uniqueSorted)
-  }
+  if (cached) return cloneByDate(cached.data, uniqueSorted)
 
-  const requested = new Set(uniqueSorted)
   const first = uniqueSorted[0]
-  const last = uniqueSorted[uniqueSorted.length - 1]
-  const endExclusive = addDaysToDateKey(last, 1)
+  const endExclusive = addDaysToDateKey(uniqueSorted[uniqueSorted.length - 1], 1)
+  const data = await requestJson<ApiReservation[]>(
+    `/reservations?start=${encodeURIComponent(first)}&end=${encodeURIComponent(endExclusive)}`,
+    { signal: options.signal },
+    '예약 목록을 불러오지 못했습니다.',
+  )
 
-  try {
-    const res = await fetch(
-      `${API_BASE}/reservations?start=${encodeURIComponent(first)}&end=${encodeURIComponent(endExclusive)}`,
-      { signal: options.signal },
-    )
-    if (!res.ok) throw new Error(`Failed to fetch range reservations: ${res.status}`)
-    const data: ApiReservation[] = await res.json()
-
-    const byDate: Record<string, ReservationSlot[]> = {}
-    uniqueSorted.forEach((dateKey) => {
-      byDate[dateKey] = [...(memoryByDate.get(dateKey) ?? [])]
-    })
-
-    for (const r of data) {
-      const dateKey = r.starts_at.slice(0, 10)
-      if (!requested.has(dateKey)) continue
-      const slots = generateHalfHourSlotsBetween(r.starts_at, r.ends_at)
-      const displayName = r.reserved_by_name || r.reserved_by || '익명'
-      for (const time of slots) {
-        byDate[dateKey].push({
-          id: parseApiReservationId(r),
-          date: dateKey,
-          timeSlot: time,
-          name: displayName,
-          title: r.title?.trim() || null,
-          reservedBy: r.reserved_by ?? null,
-          startsAt: r.starts_at,
-          endsAt: r.ends_at,
-          allowSimultaneous: r.allow_simultaneous ?? false,
-        })
-      }
-    }
-
-    rangeCache.set(cacheKey, {
-      expiresAt: Date.now() + RANGE_CACHE_TTL_MS,
-      data: cloneByDate(byDate, uniqueSorted),
-    })
-    return byDate
-  } catch (e) {
-    if (isAbortError(e)) throw e
-    console.error(e)
-    const entries = await Promise.all(
-      uniqueSorted.map(
-        async (dateKey) => [dateKey, await listReservationsByDate(dateKey, { signal: options.signal })] as const,
-      ),
-    )
-    const fallback: Record<string, ReservationSlot[]> = {}
-    entries.forEach(([dateKey, list]) => {
-      fallback[dateKey] = list
-    })
-    rangeCache.set(cacheKey, {
-      expiresAt: Date.now() + RANGE_CACHE_TTL_MS,
-      data: cloneByDate(fallback, uniqueSorted),
-    })
-    return fallback
+  const byDate: Record<string, ReservationSlot[]> = {}
+  uniqueSorted.forEach((dateKey) => {
+    byDate[dateKey] = []
+  })
+  for (const r of data) {
+    const dateKey = r.starts_at.slice(0, 10)
+    byDate[dateKey]?.push(...toSlots(r, dateKey))
   }
+
+  rangeCache.set(cacheKey, {
+    expiresAt: Date.now() + RANGE_CACHE_TTL_MS,
+    data: cloneByDate(byDate, uniqueSorted),
+  })
+  return byDate
+}
+
+export const listReservationsByDate = async (
+  date: string,
+  options: ReservationListOptions = {},
+): Promise<ReservationSlot[]> => {
+  return (await listReservationsByDateRange([date], options))[date] ?? []
 }
 
 const nextSlot = (time: string): string => {
@@ -270,35 +200,29 @@ export const createReservations = async (
   reservedBy?: string | null,
   allowSimultaneous?: boolean,
 ): Promise<void> => {
-  const normalizedTitle = title?.trim() || null
-  const normalizedReservedBy = reservedBy?.trim() || null
-  const groups = groupContiguous(times)
-  for (const group of groups) {
-    const start = group[0]
-    const end = nextSlot(group[group.length - 1])
-    const payload = {
-      reserved_by_name: name,
-      title: normalizedTitle,
-      starts_at: toIsoAt(date, start),
-      ends_at: toIsoAt(date, end),
-      debate_id: debateId || null,
-      reserved_by: normalizedReservedBy,
-      allow_simultaneous: allowSimultaneous ?? false,
+  const headers = await authHeaders()
+  try {
+    for (const group of groupContiguous(times)) {
+      await requestJson(
+        '/reservations',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            reserved_by_name: name,
+            title: title?.trim() || null,
+            starts_at: toIsoAt(date, group[0]),
+            ends_at: toIsoAt(date, nextSlot(group[group.length - 1])),
+            debate_id: debateId || null,
+            reserved_by: reservedBy?.trim() || null,
+            allow_simultaneous: allowSimultaneous ?? false,
+          }),
+        },
+        '예약에 실패했습니다.',
+      )
     }
-    const authHeaders = await getAuthHeaders()
-    const res = await fetch(`${API_BASE}/reservations`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify(payload),
-    })
-    if (!res.ok) {
-      const msg = await res.text().catch(() => '')
-      if (/relation .*reservations.* does not exist/i.test(msg)) {
-        addMemoryReservation(date, name, start, end)
-        continue
-      }
-      throw new Error(msg || `예약 실패 (${res.status})`)
-    }
+  } finally {
+    // 여러 구간 중 일부만 성공했을 수도 있으므로 항상 비운다
     invalidateRangeCache()
   }
 }
@@ -308,97 +232,30 @@ export const updateReservation = async (
   payload: ReservationUpdatePayload,
 ): Promise<void> => {
   const normalizedName = payload.reservedByName.trim()
-  const normalizedTitle = payload.title?.trim() || null
   if (!normalizedName) {
     throw new Error('예약자 이름은 비워둘 수 없습니다.')
   }
 
-  if (isMemoryReservationId(reservationId)) {
-    updateMemoryReservation(reservationId, normalizedName, normalizedTitle)
-    return
-  }
-
-  const authHeaders = await getAuthHeaders()
-  const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(reservationId)}`, {
-    method: 'PATCH',
-    headers: authHeaders,
-    body: JSON.stringify({
-      reserved_by_name: normalizedName,
-      title: normalizedTitle,
-    }),
-  })
-  if (!res.ok) {
-    const msg = await res.text().catch(() => '')
-    throw new Error(msg || `Failed to update reservation (${res.status})`)
-  }
+  await requestJson(
+    `/reservations/${encodeURIComponent(reservationId)}`,
+    {
+      method: 'PATCH',
+      headers: await authHeaders(),
+      body: JSON.stringify({
+        reserved_by_name: normalizedName,
+        title: payload.title?.trim() || null,
+      }),
+    },
+    '예약 수정에 실패했습니다.',
+  )
   invalidateRangeCache()
 }
 
 export const deleteReservation = async (reservationId: string): Promise<void> => {
-  if (isMemoryReservationId(reservationId)) {
-    deleteMemoryReservation(reservationId)
-    return
-  }
-
-  const authHeaders = await getAuthHeaders()
-  const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(reservationId)}`, {
-    method: 'DELETE',
-    headers: authHeaders,
-  })
-  if (!res.ok) {
-    const msg = await res.text().catch(() => '')
-    throw new Error(msg || `Failed to delete reservation (${res.status})`)
-  }
-  invalidateRangeCache()
-}
-
-// ----------------------
-// Local memory fallback
-// ----------------------
-const memoryByDate = new Map<string, ReservationSlot[]>()
-
-const addMemoryReservation = (date: string, name: string, startTime: string, endTime: string) => {
-  const slots = generateHalfHourSlotsBetween(toIsoAt(date, startTime), toIsoAt(date, endTime))
-  const memoryId = `memory-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const list = memoryByDate.get(date) ?? []
-  const startsAt = toIsoAt(date, startTime)
-  const endsAt = toIsoAt(date, endTime)
-  slots.forEach((t) => {
-    list.push({
-      id: memoryId,
-      date,
-      timeSlot: t,
-      name,
-      title: null,
-      reservedBy: null,
-      startsAt,
-      endsAt,
-      allowSimultaneous: false,
-    })
-  })
-  memoryByDate.set(date, list)
-  invalidateRangeCache()
-}
-
-const updateMemoryReservation = (reservationId: string, reservedByName: string, title: string | null) => {
-  memoryByDate.forEach((slots, dateKey) => {
-    const next = slots.map((slot) => {
-      if (slot.id !== reservationId) return slot
-      return {
-        ...slot,
-        name: reservedByName,
-        title,
-      }
-    })
-    memoryByDate.set(dateKey, next)
-  })
-  invalidateRangeCache()
-}
-
-const deleteMemoryReservation = (reservationId: string) => {
-  memoryByDate.forEach((slots, dateKey) => {
-    const next = slots.filter((slot) => slot.id !== reservationId)
-    memoryByDate.set(dateKey, next)
-  })
+  await requestJson(
+    `/reservations/${encodeURIComponent(reservationId)}`,
+    { method: 'DELETE', headers: await authHeaders() },
+    '예약 삭제에 실패했습니다.',
+  )
   invalidateRangeCache()
 }

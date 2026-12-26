@@ -69,13 +69,15 @@ type DebateRow = {
   debate_type?: string | null
   participant_names?: string[] | null
   winner_side?: string | null
+  debate_participants?: DebateParticipantRow[] | null
 }
 
 type DebateParticipantRow = {
-  debate_id: string
   user_id: string | null
   side: string | null
   participant_name?: string | null
+  // 비로그인 방문자는 users를 읽을 수 없어 null로 온다
+  users?: UserRow | null
 }
 
 type UserRow = {
@@ -104,9 +106,10 @@ type LegacyMeta = {
 const LEGACY_META_PREFIX = '@manjang_meta:'
 const SIDES: DebateSide[] = ['pro', 'con']
 
-let supportsExtendedColumns: boolean | null = null
-let supportsParticipantNameColumn: boolean | null = null
-let supportsUserGenerationColumn: boolean | null = null
+const USER_COLUMNS = 'id,name,email,major,student_id,generation'
+// 토론 + 참가자 + 참가자 프로필을 한 번의 요청으로 가져온다
+const DEBATE_SELECT = `*,debate_participants(user_id,side,participant_name,users(${USER_COLUMNS}))`
+const LIST_CACHE_TTL_MS = 10_000
 
 const normalizeSide = (value: string | null | undefined): DebateSide => {
   return value === 'con' ? 'con' : 'pro'
@@ -332,162 +335,58 @@ const mergeEntries = (
   })
 }
 
-const detectExtendedColumns = async (): Promise<boolean> => {
-  if (supportsExtendedColumns !== null) return supportsExtendedColumns
-  const { error } = await supabase
-    .from('debates')
-    .select('id,debate_type,participant_names')
-    .limit(1)
-  if (!error) {
-    supportsExtendedColumns = true
-    return true
-  }
-  if (/column .*debate_type.*does not exist/i.test(error.message)) {
-    supportsExtendedColumns = false
-    return false
-  }
-  if (/column .*participant_names.*does not exist/i.test(error.message)) {
-    supportsExtendedColumns = false
-    return false
-  }
-  throw new Error(error.message || '토론 스키마 확인에 실패했습니다.')
-}
+const relationEntriesOf = (row: DebateRow): DebateParticipantEntry[] => {
+  const entries: DebateParticipantEntry[] = []
+  const uniq = new Set<string>()
 
-const detectParticipantNameColumn = async (): Promise<boolean> => {
-  if (supportsParticipantNameColumn !== null) return supportsParticipantNameColumn
-
-  const { error } = await supabase
-    .from('debate_participants')
-    .select('id,participant_name')
-    .limit(1)
-  if (!error) {
-    supportsParticipantNameColumn = true
-    return true
-  }
-  if (/column .*participant_name.*does not exist/i.test(error.message)) {
-    supportsParticipantNameColumn = false
-    return false
-  }
-  throw new Error(error.message || '토론 참가자 스키마 확인에 실패했습니다.')
-}
-
-const fetchUsersByIds = async (userIds: string[]): Promise<Map<string, UserRow>> => {
-  const usersById = new Map<string, UserRow>()
-  if (userIds.length === 0) return usersById
-
-  const queryUsers = async (
-    withGeneration: boolean,
-  ): Promise<{ data: UserRow[] | null; error: any }> => {
-    const selectColumns = withGeneration
-      ? 'id,name,email,major,student_id,generation'
-      : 'id,name,email,major,student_id'
-
-    const { data, error } = await supabase.from('users').select(selectColumns).in('id', userIds)
-
-    return {
-      data: (data as UserRow[] | null) ?? null,
-      error,
-    }
-  }
-
-  const tryWithGeneration = supportsUserGenerationColumn !== false
-  const first = await queryUsers(tryWithGeneration)
-
-  if (first.error) {
-    const generationMissing = /column .*generation.*does not exist/i.test(first.error.message || '')
-    if (tryWithGeneration && generationMissing) {
-      supportsUserGenerationColumn = false
-      const fallback = await queryUsers(false)
-      if (fallback.error) {
-        console.warn('[debates] failed to fetch users:', fallback.error.message)
-        return usersById
-      }
-      for (const user of fallback.data ?? []) {
-        usersById.set(user.id, user)
-      }
-      return usersById
-    }
-
-    console.warn('[debates] failed to fetch users:', first.error.message)
-    return usersById
-  }
-
-  if (tryWithGeneration) supportsUserGenerationColumn = true
-  for (const user of first.data ?? []) {
-    usersById.set(user.id, user)
-  }
-  return usersById
-}
-
-const getParticipantEntriesByDebateId = async (
-  debateRows: DebateRow[],
-): Promise<Map<string, DebateParticipantEntry[]>> => {
-  const debateIds = debateRows.map((debate) => debate.id)
-  if (debateIds.length === 0) return new Map()
-
-  const withParticipantName = await detectParticipantNameColumn()
-  const participantSelect = withParticipantName
-    ? 'debate_id,user_id,side,participant_name'
-    : 'debate_id,user_id,side'
-
-  const { data: participantRows, error: participantError } = await supabase
-    .from('debate_participants')
-    .select(participantSelect)
-    .in('debate_id', debateIds)
-
-  if (participantError) {
-    throw new Error(participantError.message || '토론 참가자 정보를 불러오지 못했습니다.')
-  }
-
-  const rows = (participantRows ?? []) as unknown as DebateParticipantRow[]
-  const userIds = Array.from(
-    new Set(rows.map((row) => row.user_id?.trim() || '').filter((id) => !!id)),
-  )
-
-  const usersById = await fetchUsersByIds(userIds)
-  const entriesByDebateId = new Map<string, DebateParticipantEntry[]>()
-  const uniqByDebateId = new Map<string, Set<string>>()
-
-  for (const row of rows) {
-    const side = normalizeSide(row.side)
-    const userId = row.user_id?.trim() || null
-    const user = userId ? usersById.get(userId) : undefined
-    const fallbackName = cleanDisplayName(String(row.participant_name ?? ''))
-    const name = fallbackName || (userId ? displayUserName(user, userId) : '')
+  for (const participant of row.debate_participants ?? []) {
+    const side = normalizeSide(participant.side)
+    const userId = participant.user_id?.trim() || null
+    const user = participant.users ?? undefined
+    const name =
+      cleanDisplayName(participant.participant_name ?? '') ||
+      (userId ? displayUserName(user, userId) : '')
     if (!name) continue
 
-    const major = user?.major?.trim() || ''
-    const studentId = user?.student_id?.trim() || ''
-    const generation = user?.generation?.trim() || ''
-
     const dedupeKey = userId ? `u:${userId}` : `n:${side}:${name.toLowerCase()}`
-    const dedupeSet = uniqByDebateId.get(row.debate_id) ?? new Set<string>()
-    if (dedupeSet.has(dedupeKey)) continue
-    dedupeSet.add(dedupeKey)
-    uniqByDebateId.set(row.debate_id, dedupeSet)
+    if (uniq.has(dedupeKey)) continue
+    uniq.add(dedupeKey)
 
-    const list = entriesByDebateId.get(row.debate_id) ?? []
-    list.push({
+    entries.push({
       name,
       side,
       userId,
-      major,
-      studentId,
-      generation,
+      major: user?.major?.trim() || '',
+      studentId: user?.student_id?.trim() || '',
+      generation: user?.generation?.trim() || '',
     })
-    entriesByDebateId.set(row.debate_id, list)
   }
 
-  return entriesByDebateId
+  return entries
 }
 
-const listDebateRows = async (): Promise<DebateRow[]> => {
+const fetchDebates = async (): Promise<DebateAdminItem[]> => {
   const { data, error } = await supabase
     .from('debates')
-    .select('*')
+    .select(DEBATE_SELECT)
     .order('debate_date', { ascending: true })
+    .order('id', { referencedTable: 'debate_participants', ascending: true })
   if (error) throw new Error(error.message || '토론 목록을 불러오지 못했습니다.')
-  return (data ?? []) as DebateRow[]
+  return ((data ?? []) as unknown as DebateRow[]).map(mapDebate)
+}
+
+// 홈·예약 폼·타이머·기록 페이지가 같은 목록을 쓰므로 짧게 공유한다. 쓰기 작업은 캐시를 비운다.
+let listCache: { expiresAt: number; promise: Promise<DebateAdminItem[]> } | null = null
+
+const loadDebates = (fresh: boolean): Promise<DebateAdminItem[]> => {
+  if (!fresh && listCache && listCache.expiresAt > Date.now()) return listCache.promise
+  const promise = fetchDebates()
+  const entry = { expiresAt: Date.now() + LIST_CACHE_TTL_MS, promise }
+  listCache = entry
+  promise.catch(() => {
+    if (listCache === entry) listCache = null
+  })
+  return promise
 }
 
 const buildEntriesFromRow = (
@@ -513,8 +412,7 @@ const buildEntriesFromRow = (
     }))
   }
 
-  const merged = mergeEntries(baseEntries, relationEntries)
-  return merged
+  return mergeEntries(baseEntries, relationEntries)
 }
 
 const toLegacyMetaFromEntries = (
@@ -540,95 +438,49 @@ const syncDebateParticipants = async (
   debateId: string,
   entries: DebateParticipantEntry[],
 ): Promise<void> => {
-  try {
-    await supabase.from('debate_participants').delete().eq('debate_id', debateId)
+  const removed = await supabase.from('debate_participants').delete().eq('debate_id', debateId)
+  if (removed.error) {
+    throw new Error(`참가자 정보 저장에 실패했습니다: ${removed.error.message}`)
+  }
+  if (entries.length === 0) return
 
-    if (entries.length === 0) return
+  const { error } = await supabase.from('debate_participants').insert(
+    entries.map((entry) => ({
+      debate_id: debateId,
+      user_id: entry.userId,
+      side: entry.side,
+      participant_name: entry.name,
+    })),
+  )
+  if (error) throw new Error(`참가자 정보 저장에 실패했습니다: ${error.message}`)
+}
 
-    const hasParticipantName = await detectParticipantNameColumn()
+function mapDebate(row: DebateRow): DebateAdminItem {
+  const { notes, meta } = parseLegacyMeta(row.notes)
+  const participantEntries = buildEntriesFromRow(row, meta, relationEntriesOf(row))
+  const participantsBySide = entriesToBySideNames(participantEntries)
 
-    if (hasParticipantName) {
-      const rows = entries.map((entry) => ({
-        debate_id: debateId,
-        user_id: entry.userId,
-        side: entry.side,
-        participant_name: entry.name,
-      }))
-
-      const { error } = await supabase.from('debate_participants').insert(rows)
-      if (!error) return
-
-      // user_id가 NOT NULL인 구 스키마일 때 fallback
-      const userLinkedRows = entries
-        .filter((entry) => !!entry.userId)
-        .map((entry) => ({
-          debate_id: debateId,
-          user_id: entry.userId,
-          side: entry.side,
-          participant_name: entry.name,
-        }))
-      if (userLinkedRows.length === 0) return
-
-      const retry = await supabase.from('debate_participants').insert(userLinkedRows)
-      if (retry.error) {
-        console.warn('[debates] failed to sync participants:', retry.error.message)
-      }
-      return
-    }
-
-    const rows = entries
-      .filter((entry) => !!entry.userId)
-      .map((entry) => ({
-        debate_id: debateId,
-        user_id: entry.userId,
-        side: entry.side,
-      }))
-
-    if (rows.length === 0) return
-
-    const { error } = await supabase.from('debate_participants').insert(rows)
-    if (error) {
-      console.warn('[debates] failed to sync participants:', error.message)
-    }
-  } catch (error: any) {
-    console.warn('[debates] failed to sync participants:', error?.message || error)
+  return {
+    id: row.id,
+    topic: row.topic_text,
+    date: row.debate_date,
+    debateType: inferDebateType(row, meta),
+    videoUrl: normalizeVideoUrl(meta.videoUrl),
+    winnerSide: row.winner_side === 'pro' || row.winner_side === 'con' ? row.winner_side : null,
+    participants: flattenBySideNames(participantsBySide),
+    participantsBySide,
+    participantEntries,
+    notes,
   }
 }
 
-const mapDebates = async (rows: DebateRow[]): Promise<DebateAdminItem[]> => {
-  const relationEntriesByDebateId = await getParticipantEntriesByDebateId(rows)
-
-  return rows.map((row) => {
-    const { notes, meta } = parseLegacyMeta(row.notes)
-    const relationEntries = relationEntriesByDebateId.get(row.id) ?? []
-    const participantEntries = buildEntriesFromRow(row, meta, relationEntries)
-    const participantsBySide = entriesToBySideNames(participantEntries)
-
-    return {
-      id: row.id,
-      topic: row.topic_text,
-      date: row.debate_date,
-      debateType: inferDebateType(row, meta),
-      videoUrl: normalizeVideoUrl(meta.videoUrl),
-      winnerSide: row.winner_side === 'pro' || row.winner_side === 'con' ? row.winner_side : null,
-      participants: flattenBySideNames(participantsBySide),
-      participantsBySide,
-      participantEntries,
-      notes,
-    }
-  })
-}
-
 export const listDebateItems = async (): Promise<DebateListItem[]> => {
-  const rows = await listDebateRows()
-  const items = await mapDebates(rows)
+  const items = await loadDebates(false)
   return items.map(({ notes: _notes, participantEntries: _participantEntries, ...item }) => item)
 }
 
-export const listDebateAdminItems = async (): Promise<DebateAdminItem[]> => {
-  const rows = await listDebateRows()
-  return mapDebates(rows)
-}
+/** 관리 화면용. 항상 새로 불러온다. */
+export const listDebateAdminItems = (): Promise<DebateAdminItem[]> => loadDebates(true)
 
 const normalizeUpsertEntries = (input: DebateUpsertInput): DebateParticipantEntry[] => {
   const pro = normalizeInputParticipants('pro', input.participantsBySide.pro)
@@ -636,94 +488,45 @@ const normalizeUpsertEntries = (input: DebateUpsertInput): DebateParticipantEntr
   return [...pro, ...con]
 }
 
-const buildDebatePayload = async (
-  topic: string,
-  date: string,
-  debateType: DebateType,
-  entries: DebateParticipantEntry[],
-  notes: string,
-  videoUrl: string,
-  winnerSide: DebateSide | null,
-): Promise<Record<string, any>> => {
-  const hasExtended = await detectExtendedColumns()
-  const participantsBySide = entriesToBySideNames(entries)
-  const flattened = flattenBySideNames(participantsBySide)
-  const storedNotes = buildStoredNotes(
-    notes,
-    toLegacyMetaFromEntries(debateType, entries, videoUrl),
-  )
-
-  if (hasExtended) {
-    return {
-      topic_text: topic,
-      debate_date: date,
-      debate_type: debateType,
-      participant_names: flattened,
-      notes: storedNotes,
-      winner_side: winnerSide,
-    }
-  }
+const buildDebatePayload = (input: DebateUpsertInput, entries: DebateParticipantEntry[]) => {
+  const topic = input.topic.trim()
+  const date = input.date.trim()
+  const rawVideoUrl = (input.videoUrl ?? '').trim()
+  const videoUrl = normalizeVideoUrl(rawVideoUrl)
+  if (!topic) throw new Error('논제를 입력해주세요.')
+  if (!date) throw new Error('날짜를 입력해주세요.')
+  if (rawVideoUrl && !videoUrl) throw new Error('영상 URL 형식이 올바르지 않습니다.')
 
   return {
     topic_text: topic,
     debate_date: date,
-    notes: storedNotes,
-    winner_side: winnerSide,
+    debate_type: input.debateType,
+    participant_names: flattenBySideNames(entriesToBySideNames(entries)),
+    notes: buildStoredNotes(
+      (input.notes ?? '').trim(),
+      toLegacyMetaFromEntries(input.debateType, entries, videoUrl),
+    ),
+    winner_side: input.winnerSide ?? null,
   }
 }
 
 export const createDebateItem = async (input: DebateUpsertInput): Promise<void> => {
-  const topic = input.topic.trim()
-  const date = input.date.trim()
-  const notes = (input.notes ?? '').trim()
-  const rawVideoUrl = (input.videoUrl ?? '').trim()
-  const videoUrl = normalizeVideoUrl(rawVideoUrl)
-  if (!topic) throw new Error('논제를 입력해주세요.')
-  if (!date) throw new Error('날짜를 입력해주세요.')
-  if (rawVideoUrl && !videoUrl) throw new Error('영상 URL 형식이 올바르지 않습니다.')
-
   const entries = normalizeUpsertEntries(input)
-  const payload = await buildDebatePayload(
-    topic,
-    date,
-    input.debateType,
-    entries,
-    notes,
-    videoUrl,
-    input.winnerSide ?? null,
-  )
+  const payload = buildDebatePayload(input, entries)
 
   const { data, error } = await supabase.from('debates').insert(payload).select('id').single()
+  listCache = null
   if (error) throw new Error(error.message || '토론 생성에 실패했습니다.')
 
-  const debateId = String(data?.id ?? '')
-  if (debateId) {
-    await syncDebateParticipants(debateId, entries)
-  }
+  await syncDebateParticipants(String(data.id), entries)
 }
 
 export const updateDebateItem = async (id: string, input: DebateUpsertInput): Promise<void> => {
-  const topic = input.topic.trim()
-  const date = input.date.trim()
-  const notes = (input.notes ?? '').trim()
-  const rawVideoUrl = (input.videoUrl ?? '').trim()
-  const videoUrl = normalizeVideoUrl(rawVideoUrl)
-  if (!topic) throw new Error('논제를 입력해주세요.')
-  if (!date) throw new Error('날짜를 입력해주세요.')
-  if (rawVideoUrl && !videoUrl) throw new Error('영상 URL 형식이 올바르지 않습니다.')
-
   const entries = normalizeUpsertEntries(input)
-  const payload = await buildDebatePayload(
-    topic,
-    date,
-    input.debateType,
-    entries,
-    notes,
-    videoUrl,
-    input.winnerSide ?? null,
-  )
+  const payload = buildDebatePayload(input, entries)
 
   const { error } = await supabase.from('debates').update(payload).eq('id', id)
+  listCache = null
   if (error) throw new Error(error.message || '토론 수정에 실패했습니다.')
 
   await syncDebateParticipants(id, entries)
@@ -731,6 +534,7 @@ export const updateDebateItem = async (id: string, input: DebateUpsertInput): Pr
 
 export const deleteDebateItem = async (id: string): Promise<void> => {
   const { error } = await supabase.from('debates').delete().eq('id', id)
+  listCache = null
   if (error) throw new Error(error.message || '토론 삭제에 실패했습니다.')
 }
 
@@ -748,29 +552,15 @@ const queryMemberCandidates = async (
   keyword: string,
   limit: number,
 ): Promise<MemberSearchCandidate[]> => {
-  const withGeneration = supportsUserGenerationColumn !== false
-  const selectColumns = withGeneration
-    ? 'id,name,email,major,student_id,generation'
-    : 'id,name,email,major,student_id'
-
   const { data, error } = await supabase
     .from('users')
-    .select(selectColumns)
+    .select(USER_COLUMNS)
     .ilike('name', `%${keyword}%`)
     .order('name', { ascending: true })
     .limit(limit)
+  if (error) throw new Error(error.message || '회원 이름 검색에 실패했습니다.')
 
-  if (error) {
-    const generationMissing = /column .*generation.*does not exist/i.test(error.message || '')
-    if (withGeneration && generationMissing) {
-      supportsUserGenerationColumn = false
-      return queryMemberCandidates(keyword, limit)
-    }
-    throw new Error(error.message || '회원 이름 검색에 실패했습니다.')
-  }
-
-  if (withGeneration) supportsUserGenerationColumn = true
-  const candidates = ((data ?? []) as unknown as UserRow[]).map(mapToCandidate)
+  const candidates = ((data ?? []) as UserRow[]).map(mapToCandidate)
 
   candidates.sort((a, b) => {
     const aStarts = a.name.startsWith(keyword) ? 0 : 1
@@ -788,13 +578,5 @@ export const searchMemberCandidatesByName = async (
 ): Promise<MemberSearchCandidate[]> => {
   const keyword = rawKeyword.trim()
   if (!keyword) return []
-
-  const candidates = await queryMemberCandidates(keyword, Math.max(1, Math.min(limit, 20)))
-  const uniq = new Set<string>()
-
-  return candidates.filter((candidate) => {
-    if (uniq.has(candidate.id)) return false
-    uniq.add(candidate.id)
-    return true
-  })
+  return queryMemberCandidates(keyword, Math.max(1, Math.min(limit, 20)))
 }
